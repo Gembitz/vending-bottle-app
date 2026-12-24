@@ -1,0 +1,172 @@
+{
+  "val_acc": 0.986046511627907,
+  "epochs": 15,
+  "img_size": 224,
+  "train_size": 860,
+  "val_size": 215,
+  "class_names": [
+    "Bottle_100cl",
+    "Bottle_150cl",
+    "Bottle_200cl",
+    "Bottle_25cl",
+    "Bottle_33cl",
+    "Bottle_50cl",
+    "Can",
+    "Reject"
+  ],
+  "class_counts": {
+    "Bottle_100cl": 85,
+    "Bottle_150cl": 439,
+    "Bottle_200cl": 36,
+    "Bottle_25cl": 11,
+    "Bottle_33cl": 113,
+    "Bottle_50cl": 330,
+    "Can": 57,
+    "Reject": 4
+  },
+  "classification_report": {
+    "Bottle_100cl": {
+      "precision": 1.0,
+      "recall": 0.9411764705882353,
+      "f1-score": 0.9696969696969697,
+      "support": 17.0
+    },
+    "Bottle_150cl": {
+      "precision": 1.0,
+      "recall": 0.9772727272727273,
+      "f1-score": 0.9885057471264368,
+      "support": 88.0
+    },
+    "Bottle_200cl": {
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1-score": 1.0,
+      "support": 7.0
+    },
+    "Bottle_25cl": {
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1-score": 1.0,
+      "support": 2.0
+    },
+    "Bottle_33cl": {
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1-score": 1.0,
+      "support": 23.0
+    },
+    "Bottle_50cl": {
+      "precision": 0.9705882352941176,
+      "recall": 1.0,
+      "f1-score": 0.9850746268656716,
+      "support": 66.0
+    },
+    "Can": {
+      "precision": 0.9166666666666666,
+      "recall": 1.0,
+      "f1-score": 0.9565217391304348,
+      "support": 11.0
+    },
+    "Reject": {
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1-score": 1.0,
+      "support": 1.0
+    },
+    "accuracy": 0.986046511627907,
+    "macro avg": {
+      "precision": 0.985906862745098,
+      "recall": 0.9898061497326203,
+      "f1-score": 0.9874748853524391,
+      "support": 215.0
+    },
+    "weighted avg": {
+      "precision": 0.9867077063383493,
+      "recall": 0.986046511627907,
+      "f1-score": 0.9860931103978793,
+      "support": 215.0
+    }
+  },
+  "confusion_matrix": [
+    [
+      16,
+      0,
+      0,
+      0,
+      0,
+      1,
+      0,
+      0
+    ],
+    [
+      0,
+      86,
+      0,
+      0,
+      0,
+      1,
+      1,
+      0
+    ],
+    [
+      0,
+      0,
+      7,
+      0,
+      0,
+      0,
+      0,
+      0
+    ],
+    [
+      0,
+      0,
+      0,
+      2,
+      0,
+      0,
+      0,
+      0
+    ],
+    [
+      0,
+      0,
+      0,
+      0,
+      23,
+      0,
+      0,
+      0
+    ],
+    [
+      0,
+      0,
+      0,
+      0,
+      0,
+      66,
+      0,
+      0
+    ],
+    [
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      11,
+      0
+    ],
+    [
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      1
+    ]
+  ]
+}
