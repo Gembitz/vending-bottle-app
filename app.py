@@ -2,20 +2,15 @@
 
 import html
 import json
-import sys
 import threading
 from pathlib import Path
 from typing import Any
-
-_DEPS = Path(__file__).resolve().parent / ".pydeps"
-if _DEPS.is_dir() and str(_DEPS) not in sys.path:
-    sys.path.insert(0, str(_DEPS))
 
 import cv2
 import numpy as np
 import pandas as pd
 import streamlit as st
-from PIL import Image
+from PIL import Image, UnidentifiedImageError
 
 try:
     import av
@@ -28,9 +23,19 @@ except ImportError:
     webrtc_streamer = None
     WEBRTC_AVAILABLE = False
 
-from core import DEFAULT_MODEL_PATH, describe, load_model, predict
+from core import DEFAULT_MODEL_PATH, jelaskan_kelas, muat_model, prediksi
 
-METRICS_PATH = Path("models/metrics.json")
+BASE_DIR = Path(__file__).resolve().parent
+METRICS_PATH = BASE_DIR / "models" / "metrics.json"
+
+POINTS_MAP: dict[str, int] = {
+    "Bottle_Kecil": 5,
+    "Bottle_Sedang": 10,
+    "Bottle_Besar": 15,
+    "Bottle_Jumbo": 20,
+    "Can": 10,
+    "Reject": 0,
+}
 
 st.set_page_config(
     page_title="Rimba Vision — Pengenal Botol & Kaleng",
@@ -38,312 +43,596 @@ st.set_page_config(
     initial_sidebar_state="expanded",
 )
 
-CUSTOM_CSS = """
+
+def ambil_css_tema(dark_mode: bool) -> str:
+    if dark_mode:
+        palette = {
+            "bg": "#141315",
+            "bg_glow": "radial-gradient(circle at 18% 12%, rgba(249, 115, 22, 0.14), transparent 42%), radial-gradient(circle at 82% 18%, rgba(16, 185, 129, 0.14), transparent 40%), radial-gradient(circle at 50% 90%, rgba(168, 85, 247, 0.08), transparent 45%)",
+            "surface": "rgba(34, 33, 38, 0.72)",
+            "surface_solid": "#222126",
+            "surface_alt": "rgba(255, 255, 255, 0.06)",
+            "border": "rgba(255, 255, 255, 0.10)",
+            "text": "#F5F5F7",
+            "muted": "#A1A1AA",
+            "accent": "#22C55E",
+            "accent_2": "#F97316",
+            "accent_soft": "rgba(34, 197, 94, 0.14)",
+            "hero_bg": "linear-gradient(135deg, rgba(48, 44, 52, 0.85) 0%, rgba(30, 35, 34, 0.88) 55%, rgba(20, 48, 38, 0.85) 100%)",
+            "glass_bar": "rgba(255, 255, 255, 0.08)",
+            "btn_bg": "#FFFFFF",
+            "btn_text": "#111113",
+            "ok_bg": "rgba(34, 197, 94, 0.16)",
+            "ok_text": "#4ADE80",
+            "ok_border": "rgba(34, 197, 94, 0.40)",
+            "bad_bg": "rgba(244, 63, 94, 0.16)",
+            "bad_text": "#FB7185",
+            "bad_border": "rgba(244, 63, 94, 0.40)",
+            "track": "rgba(255, 255, 255, 0.10)",
+            "shadow": "0 18px 40px rgba(0, 0, 0, 0.38)",
+        }
+    else:
+        palette = {
+            "bg": "#F2F4F7",
+            "bg_glow": "radial-gradient(circle at 15% 10%, rgba(16, 185, 129, 0.10), transparent 40%), radial-gradient(circle at 85% 15%, rgba(249, 115, 22, 0.08), transparent 38%)",
+            "surface": "rgba(255, 255, 255, 0.82)",
+            "surface_solid": "#FFFFFF",
+            "surface_alt": "rgba(15, 23, 42, 0.04)",
+            "border": "rgba(15, 23, 42, 0.08)",
+            "text": "#111827",
+            "muted": "#6B7280",
+            "accent": "#10B981",
+            "accent_2": "#F97316",
+            "accent_soft": "rgba(16, 185, 129, 0.10)",
+            "hero_bg": "linear-gradient(135deg, #1E293B 0%, #1F2937 55%, #064E3B 100%)",
+            "glass_bar": "rgba(255, 255, 255, 0.14)",
+            "btn_bg": "#FFFFFF",
+            "btn_text": "#111827",
+            "ok_bg": "#DCFCE7",
+            "ok_text": "#047857",
+            "ok_border": "#86EFAC",
+            "bad_bg": "#FFE4E6",
+            "bad_text": "#BE123C",
+            "bad_border": "#FDA4AF",
+            "track": "rgba(15, 23, 42, 0.08)",
+            "shadow": "0 12px 32px rgba(15, 23, 42, 0.08)",
+        }
+
+    return f"""
 <style>
-@import url('https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,500;9..144,700&family=JetBrains+Mono:wght@400;600&family=Work+Sans:wght@400;500;600&display=swap');
+@import url('https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500;600&display=swap');
 
-:root {
-  --forest: #1F3A2B;
-  --pine: #2F5D3A;
-  --moss: #5B7B3A;
-  --sage: #A3B18A;
-  --lichen: #DAD7C3;
-  --paper: #F3F0E6;
-  --cream: #FAF8F2;
-  --bark: #6B4F3A;
-  --ink: #1E2B21;
-}
+:root {{
+  --bg: {palette["bg"]};
+  --surface: {palette["surface"]};
+  --surface-solid: {palette["surface_solid"]};
+  --surface-alt: {palette["surface_alt"]};
+  --border: {palette["border"]};
+  --text: {palette["text"]};
+  --muted: {palette["muted"]};
+  --accent: {palette["accent"]};
+  --accent-2: {palette["accent_2"]};
+  --accent-soft: {palette["accent_soft"]};
+  --glass-bar: {palette["glass_bar"]};
+  --btn-bg: {palette["btn_bg"]};
+  --btn-text: {palette["btn_text"]};
+  --ok-bg: {palette["ok_bg"]};
+  --ok-text: {palette["ok_text"]};
+  --ok-border: {palette["ok_border"]};
+  --bad-bg: {palette["bad_bg"]};
+  --bad-text: {palette["bad_text"]};
+  --bad-border: {palette["bad_border"]};
+  --track: {palette["track"]};
+  --shadow: {palette["shadow"]};
+}}
 
-html, body, [class*="css"] {
-  font-family: 'Work Sans', sans-serif;
-  color: var(--ink);
-}
+html, body, [class*="css"] {{
+  font-family: 'Plus Jakarta Sans', sans-serif;
+  color: var(--text);
+}}
 
-.stApp {
-  background-color: var(--paper);
-}
+.stApp {{
+  background-color: var(--bg);
+  background-image: {palette["bg_glow"]};
+  color: var(--text);
+}}
 
-/* Sembunyikan menu dan footer bawaan */
-#MainMenu {visibility: hidden;}
-footer {visibility: hidden;}
-header[data-testid="stHeader"] {
+#MainMenu {{visibility: hidden;}}
+footer {{visibility: hidden;}}
+header[data-testid="stHeader"] {{
   background: transparent;
-}
+}}
 
-.block-container {
-  padding-top: 1.5rem;
+[data-testid="stSidebarCollapsedControl"],
+[data-testid="stSidebarCollapseButton"] {{
+  background-color: var(--surface) !important;
+  backdrop-filter: blur(12px) !important;
+  border: 1px solid var(--border) !important;
+  border-radius: 10px !important;
+  color: var(--text) !important;
+}}
+
+[data-testid="stSidebarCollapsedControl"] svg,
+[data-testid="stSidebarCollapseButton"] svg,
+header[data-testid="stHeader"] button svg {{
+  color: var(--text) !important;
+  fill: var(--text) !important;
+  opacity: 1 !important;
+}}
+
+.block-container {{
+  padding-top: 1.4rem;
   padding-bottom: 3rem;
-  max-width: 1180px;
-}
+  max-width: 1200px;
+}}
 
-/* Sidebar */
-section[data-testid="stSidebar"] {
-  background-color: #E4E7D6;
-  border-right: 1px solid var(--lichen);
-}
+section[data-testid="stSidebar"] {{
+  background-color: var(--surface-solid);
+  border-right: 1px solid var(--border);
+}}
 
 section[data-testid="stSidebar"] h1,
 section[data-testid="stSidebar"] h2,
-section[data-testid="stSidebar"] h3 {
-  font-family: 'Fraunces', serif;
-  color: var(--forest);
-}
+section[data-testid="stSidebar"] h3,
+section[data-testid="stSidebar"] p,
+section[data-testid="stSidebar"] label,
+section[data-testid="stSidebar"] span {{
+  color: var(--text);
+}}
 
-/* Header Herbarium / Rimba */
-.rimba-banner {
-  position: relative;
-  background-color: var(--forest);
-  color: var(--paper);
-  padding: 2rem 2.25rem 1.85rem 2.25rem;
-  border-radius: 6px;
-  border: 1px solid #15281D;
-  border-bottom: 4px solid var(--moss);
-  margin-bottom: 1.5rem;
-  overflow: hidden;
-}
+.bento-top {{
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 1.15rem;
+}}
 
-.rimba-banner svg.contour-bg {
-  position: absolute;
-  right: -20px;
-  top: -15px;
-  width: 340px;
-  height: 220px;
-  opacity: 0.14;
-  pointer-events: none;
-}
-
-.rimba-kicker {
-  font-family: 'JetBrains Mono', monospace;
-  font-size: 0.72rem;
-  letter-spacing: 0.16em;
-  text-transform: uppercase;
-  color: var(--sage);
-  margin-bottom: 0.45rem;
-}
-
-.rimba-title {
-  font-family: 'Fraunces', serif;
+.bento-brand {{
+  font-size: 1.45rem;
   font-weight: 700;
-  font-size: 2.35rem;
-  line-height: 1.12;
-  margin: 0 0 0.5rem 0;
-  color: #F7F5EE;
-}
-
-.rimba-subtitle {
-  font-size: 0.98rem;
-  line-height: 1.5;
-  color: #D9E2D2;
-  max-width: 680px;
+  letter-spacing: -0.02em;
+  color: var(--text);
   margin: 0;
-}
+}}
 
-/* Tabs */
-.stTabs [data-baseweb="tab-list"] {
-  gap: 0.35rem;
-  border-bottom: 1px solid var(--lichen);
-  padding-bottom: 0.2rem;
-}
-
-.stTabs [data-baseweb="tab"] {
-  font-family: 'Work Sans', sans-serif;
-  font-weight: 600;
-  font-size: 0.92rem;
-  color: var(--pine);
-  background-color: transparent;
-  border-radius: 4px 4px 0 0;
-  padding: 0.55rem 1.1rem;
-  border: 1px solid transparent;
-}
-
-.stTabs [aria-selected="true"] {
-  background-color: var(--cream) !important;
-  color: var(--forest) !important;
-  border: 1px solid var(--lichen) !important;
-  border-bottom: 2px solid var(--pine) !important;
-}
-
-/* File uploader & buttons */
-[data-testid="stFileUploaderDropzone"] {
-  background-color: var(--cream);
-  border: 1.5px dashed var(--pine);
-  border-radius: 6px;
-}
-
-.stButton > button {
-  background-color: var(--pine);
-  color: #F7F5EE;
-  border: 1px solid var(--forest);
-  border-radius: 4px;
-  font-weight: 500;
-}
-
-.stButton > button:hover {
-  background-color: var(--forest);
-  color: #FFFFFF;
-}
-
-/* Kartu Label Spesimen */
-.specimen-card {
-  background-color: var(--cream);
-  border: 1px solid var(--pine);
-  border-left: 5px solid var(--bark);
-  border-radius: 4px;
-  padding: 1.25rem 1.4rem;
-  margin-bottom: 1rem;
-}
-
-.specimen-card.uncertain {
-  border-left-color: #8D866F;
-}
-
-.specimen-meta {
+.status-pill {{
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
   font-family: 'JetBrains Mono', monospace;
   font-size: 0.72rem;
-  letter-spacing: 0.1em;
-  text-transform: uppercase;
-  color: var(--bark);
-  margin-bottom: 0.35rem;
-}
+  font-weight: 500;
+  padding: 0.35rem 0.85rem;
+  border-radius: 999px;
+  background: var(--surface);
+  backdrop-filter: blur(14px);
+  border: 1px solid var(--border);
+  color: var(--muted);
+}}
 
-.specimen-label {
-  font-family: 'Fraunces', serif;
+.status-dot {{
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--accent);
+  box-shadow: 0 0 8px var(--accent);
+}}
+
+.bento-grid {{
+  display: grid;
+  grid-template-columns: 1.55fr 1fr;
+  gap: 1rem;
+  margin-bottom: 1.4rem;
+}}
+
+.bento-hero {{
+  position: relative;
+  background: {palette["hero_bg"]};
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 22px;
+  padding: 1.75rem 1.85rem 1.45rem 1.85rem;
+  box-shadow: var(--shadow);
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  overflow: hidden;
+  color: #FFFFFF;
+}}
+
+.bento-hero::after {{
+  content: "";
+  position: absolute;
+  width: 240px;
+  height: 240px;
+  right: -50px;
+  top: -60px;
+  border-radius: 50%;
+  background: radial-gradient(circle, rgba(249, 115, 22, 0.28) 0%, transparent 68%);
+  pointer-events: none;
+}}
+
+.bento-kicker {{
+  font-size: 0.78rem;
+  color: rgba(255, 255, 255, 0.72);
+  margin-bottom: 0.45rem;
+}}
+
+.bento-headline {{
   font-size: 2rem;
   font-weight: 700;
+  letter-spacing: -0.025em;
   line-height: 1.15;
-  color: var(--forest);
-  margin: 0;
-}
+  margin: 0 0 0.55rem 0;
+  color: #FFFFFF;
+}}
 
-.specimen-detail {
+.bento-sub {{
+  font-size: 0.9rem;
+  color: rgba(255, 255, 255, 0.75);
+  max-width: 440px;
+  margin: 0 0 1.35rem 0;
+}}
+
+.glass-metrics {{
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0.75rem;
+  background: var(--glass-bar);
+  backdrop-filter: blur(18px);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 16px;
+  padding: 0.9rem 1.1rem;
+}}
+
+.gm-val {{
   font-family: 'JetBrains Mono', monospace;
-  font-size: 0.88rem;
-  color: var(--pine);
-  margin-top: 0.35rem;
-  padding-bottom: 0.75rem;
-  border-bottom: 1px solid var(--lichen);
-}
+  font-size: 1.45rem;
+  font-weight: 700;
+  color: #FFFFFF;
+  line-height: 1.1;
+}}
 
-.specimen-conf-row {
+.gm-lbl {{
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+  font-size: 0.74rem;
+  color: rgba(255, 255, 255, 0.74);
+  margin-top: 0.28rem;
+}}
+
+.gm-dot {{
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+}}
+
+.bento-side {{
+  display: flex;
+  flex-direction: column;
+  gap: 1rem;
+}}
+
+.bento-card {{
+  background: var(--surface);
+  backdrop-filter: blur(18px);
+  border: 1px solid var(--border);
+  border-radius: 22px;
+  padding: 1.25rem 1.35rem;
+  box-shadow: var(--shadow);
+  flex: 1;
+}}
+
+.bento-card-title {{
+  font-size: 0.84rem;
+  font-weight: 600;
+  color: var(--muted);
+  margin-bottom: 0.5rem;
+}}
+
+.bento-big-num {{
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 1.9rem;
+  font-weight: 700;
+  color: var(--accent);
+  line-height: 1.1;
+}}
+
+.bento-card-note {{
+  font-size: 0.8rem;
+  color: var(--muted);
+  margin-top: 0.35rem;
+}}
+
+/* Liquid-Glass Capsule Navigation */
+div[data-testid="stHorizontalBlock"]:has(button[kind="primary"]),
+div[data-testid="stHorizontalBlock"]:has(button[kind="secondary"]) {{
+  background: linear-gradient(135deg, rgba(255, 255, 255, 0.10) 0%, rgba(255, 255, 255, 0.03) 100%);
+  backdrop-filter: blur(22px);
+  -webkit-backdrop-filter: blur(22px);
+  border: 1px solid rgba(255, 255, 255, 0.20);
+  border-radius: 999px;
+  padding: 0.38rem 0.45rem;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.22), 0 10px 28px rgba(0, 0, 0, 0.28);
+  margin-bottom: 1.25rem;
+  gap: 0.4rem !important;
+}}
+
+button[kind="primary"] {{
+  background: linear-gradient(135deg, rgba(255, 255, 255, 0.24) 0%, rgba(255, 255, 255, 0.10) 100%) !important;
+  color: var(--text) !important;
+  border: 1px solid rgba(255, 255, 255, 0.32) !important;
+  border-radius: 999px !important;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.35), 0 4px 14px rgba(0, 0, 0, 0.20) !important;
+  font-weight: 600 !important;
+}}
+
+button[kind="secondary"] {{
+  background: transparent !important;
+  color: var(--muted) !important;
+  border: 1px solid transparent !important;
+  border-radius: 999px !important;
+  box-shadow: none !important;
+  font-weight: 500 !important;
+}}
+
+button[kind="secondary"]:hover {{
+  background: rgba(255, 255, 255, 0.08) !important;
+  color: var(--text) !important;
+}}
+
+/* Pastikan teks, label, dan ikon native Streamlit terbaca di Mode Malam & Terang */
+[data-testid="stWidgetLabel"] p,
+[data-testid="stWidgetLabel"] label,
+[data-testid="stRadio"] label,
+[data-testid="stRadio"] p,
+[data-testid="stExpander"] summary,
+[data-testid="stExpander"] summary p,
+[data-testid="stExpander"] svg,
+[data-testid="stMetricLabel"] p,
+[data-testid="stMetricValue"],
+[data-testid="stFileUploaderDropzone"] small,
+[data-testid="stFileUploaderDropzone"] svg,
+[data-testid="stAlert"] p,
+[data-testid="stMarkdownContainer"] p,
+[data-testid="stMarkdownContainer"] li {{
+  color: var(--text) !important;
+}}
+
+[data-testid="stFileUploaderDropzone"] button,
+[data-testid="stCameraInput"] button {{
+  background-color: var(--btn-bg) !important;
+  color: var(--btn-text) !important;
+  border: none !important;
+  border-radius: 999px !important;
+  font-weight: 600 !important;
+}}
+
+[data-testid="stFileUploaderDropzone"] button span,
+[data-testid="stFileUploaderDropzone"] button p,
+[data-testid="stCameraInput"] button span,
+[data-testid="stCameraInput"] button p {{
+  color: var(--btn-text) !important;
+}}
+
+[data-testid="stExpander"] {{
+  background-color: var(--surface) !important;
+  border: 1px solid var(--border) !important;
+  border-radius: 14px !important;
+}}
+
+[data-testid="stAlert"],
+[data-testid="stAlert"] > div {{
+  background-color: var(--surface) !important;
+  border: 1px solid var(--border) !important;
+  border-radius: 14px !important;
+  color: var(--text) !important;
+}}
+
+[data-testid="stFileUploaderDropzone"] {{
+  background-color: var(--surface);
+  backdrop-filter: blur(14px);
+  border: 1.5px dashed var(--border);
+  border-radius: 20px;
+  padding: 1.25rem;
+}}
+
+.stButton > button {{
+  background-color: var(--btn-bg);
+  color: var(--btn-text);
+  border: none;
+  border-radius: 999px;
+  font-weight: 600;
+  font-size: 0.86rem;
+  padding: 0.48rem 1.1rem;
+}}
+
+.stButton > button:hover {{
+  opacity: 0.9;
+  color: var(--btn-text);
+}}
+
+.specimen-card {{
+  background-color: var(--surface);
+  backdrop-filter: blur(18px);
+  border: 1px solid var(--border);
+  border-radius: 20px;
+  padding: 1.3rem 1.45rem;
+  box-shadow: var(--shadow);
+  margin-bottom: 1rem;
+}}
+
+.specimen-card.rejected {{
+  border-color: var(--bad-border);
+}}
+
+.status-badge {{
+  display: inline-block;
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 0.72rem;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  padding: 0.28rem 0.75rem;
+  border-radius: 999px;
+  margin-bottom: 0.7rem;
+}}
+
+.status-badge.ok {{
+  background-color: var(--ok-bg);
+  color: var(--ok-text);
+  border: 1px solid var(--ok-border);
+}}
+
+.status-badge.bad {{
+  background-color: var(--bad-bg);
+  color: var(--bad-text);
+  border: 1px solid var(--bad-border);
+}}
+
+.specimen-meta {{
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 0.72rem;
+  color: var(--muted);
+  margin-bottom: 0.45rem;
+}}
+
+.specimen-label {{
+  font-size: 1.75rem;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  line-height: 1.15;
+  color: var(--text);
+  margin: 0;
+}}
+
+.specimen-detail {{
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 0.8rem;
+  color: var(--muted);
+  margin-top: 0.28rem;
+  padding-bottom: 0.8rem;
+  border-bottom: 1px solid var(--border);
+}}
+
+.specimen-conf-row {{
   display: flex;
   justify-content: space-between;
   align-items: baseline;
-  margin-top: 0.75rem;
-  margin-bottom: 0.65rem;
-  font-size: 0.88rem;
-}
+  margin-top: 0.8rem;
+  margin-bottom: 0.7rem;
+  font-size: 0.86rem;
+  color: var(--muted);
+}}
 
-.specimen-conf-val {
+.specimen-conf-val {{
   font-family: 'JetBrains Mono', monospace;
   font-weight: 600;
   font-size: 1rem;
-  color: var(--forest);
-}
+  color: var(--text);
+}}
 
-.prob-section-title {
-  font-family: 'JetBrains Mono', monospace;
-  font-size: 0.7rem;
-  letter-spacing: 0.08em;
+.prob-section-title {{
+  font-size: 0.72rem;
+  font-weight: 600;
   text-transform: uppercase;
-  color: #4A5A4E;
-  margin: 0.65rem 0 0.45rem 0;
-}
+  letter-spacing: 0.06em;
+  color: var(--muted);
+  margin: 0.7rem 0 0.5rem 0;
+}}
 
-.prob-item {
-  margin-bottom: 0.45rem;
-}
+.prob-item {{
+  margin-bottom: 0.52rem;
+}}
 
-.prob-head {
+.prob-head {{
   display: flex;
   justify-content: space-between;
   font-size: 0.82rem;
-  margin-bottom: 0.18rem;
-}
+  margin-bottom: 0.22rem;
+  color: var(--text);
+}}
 
-.prob-name {
+.prob-name {{
   font-weight: 500;
-  color: var(--ink);
-}
+}}
 
-.prob-pct {
+.prob-pct {{
   font-family: 'JetBrains Mono', monospace;
-  font-size: 0.78rem;
-  color: var(--pine);
-}
+  font-size: 0.76rem;
+  color: var(--muted);
+}}
 
-.prob-track {
+.prob-track {{
   width: 100%;
-  height: 8px;
-  background-color: #E4E7D6;
-  border-radius: 3px;
+  height: 7px;
+  background-color: var(--track);
+  border-radius: 999px;
   overflow: hidden;
-}
+}}
 
-.prob-fill {
+.prob-fill {{
   height: 100%;
-  background-color: var(--moss);
-  border-radius: 3px;
-}
+  background: linear-gradient(90deg, var(--accent) 0%, var(--accent-2) 100%);
+  border-radius: 999px;
+}}
 
-.prob-fill.secondary {
-  background-color: var(--sage);
-}
+.prob-fill.secondary {{
+  background: var(--muted);
+  opacity: 0.35;
+}}
 
-.field-note {
-  background-color: #E8ECDC;
-  border-left: 3px solid var(--pine);
-  padding: 0.85rem 1.05rem;
-  border-radius: 3px;
-  font-size: 0.9rem;
-  color: var(--ink);
-  margin: 0.75rem 0 1.1rem 0;
-}
+.field-note {{
+  background-color: var(--surface);
+  backdrop-filter: blur(12px);
+  border: 1px solid var(--border);
+  padding: 0.8rem 1rem;
+  border-radius: 14px;
+  font-size: 0.88rem;
+  color: var(--muted);
+  margin: 0.5rem 0 1rem 0;
+}}
 
-.sidebar-badge {
-  background-color: var(--cream);
-  border: 1px solid var(--lichen);
-  border-left: 3px solid var(--pine);
-  padding: 0.65rem 0.8rem;
-  border-radius: 4px;
-  font-size: 0.84rem;
+.sidebar-badge {{
+  background-color: var(--surface-alt);
+  border: 1px solid var(--border);
+  padding: 0.75rem 0.85rem;
+  border-radius: 14px;
+  font-size: 0.82rem;
   margin-bottom: 0.75rem;
-}
+  color: var(--text);
+}}
 
-.sidebar-mono {
+.sidebar-mono {{
   font-family: 'JetBrains Mono', monospace;
-  color: var(--forest);
+  color: var(--accent);
   font-weight: 600;
-}
+}}
+
+@media (max-width: 820px) {{
+  .bento-grid {{
+    grid-template-columns: 1fr;
+  }}
+}}
 </style>
 """
 
-st.markdown(CUSTOM_CSS, unsafe_allow_html=True)
 
-HEADER_HTML = """
-<div class="rimba-banner">
-  <svg class="contour-bg" viewBox="0 0 320 220" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
-    <path d="M40 200 C95 140, 155 150, 220 90 C255 58, 285 30, 315 15" stroke="#A3B18A" stroke-width="1.5"/>
-    <path d="M60 215 C115 160, 175 165, 240 110 C275 80, 300 55, 325 45" stroke="#A3B18A" stroke-width="1.2"/>
-    <path d="M90 225 C140 180, 200 185, 265 130 C295 105, 310 85, 330 75" stroke="#A3B18A" stroke-width="1.0"/>
-    <path d="M180 180 C165 120, 210 65, 275 45 C260 105, 225 155, 180 180 Z" stroke="#DAD7C3" stroke-width="1.4"/>
-    <path d="M180 180 L250 78" stroke="#DAD7C3" stroke-width="1.0"/>
-  </svg>
-  <div class="rimba-kicker">SISTEM CERDAS &middot; COMPUTER VISION</div>
-  <h1 class="rimba-title">Rimba Vision</h1>
-  <p class="rimba-subtitle">
-    Klasifikasi kemasan botol dan kaleng berbasis visi komputer melalui unggahan foto maupun tangkapan kamera waktu nyata.
-  </p>
-</div>
-"""
+def buat_html_header(val_acc: float) -> str:
+    return (
+        '<div class="bento-top">'
+        '<h1 class="bento-brand">Rimba Vision by Dhani & Tino</h1>'
+        f'<div class="status-pill"><span class="status-dot"></span>Model Aktif &middot; {val_acc:.1%}</div>'
+        '</div>'
+    )
 
 
 @st.cache_resource
-def get_cached_model():
-    return load_model(DEFAULT_MODEL_PATH)
+def ambil_model_cache():
+    return muat_model(DEFAULT_MODEL_PATH)
 
 
 @st.cache_resource
-def get_realtime_state() -> dict[str, Any]:
+def ambil_state_realtime() -> dict[str, Any]:
     return {
         "lock": threading.Lock(),
         "threshold": 0.55,
@@ -354,7 +643,38 @@ def get_realtime_state() -> dict[str, Any]:
     }
 
 
-def load_metrics() -> dict[str, Any] | None:
+def atur_tab_aktif(tab_name: str) -> None:
+    st.session_state.active_tab = tab_name
+
+
+def inisialisasi_state_sesi() -> None:
+    if "dark_mode" not in st.session_state:
+        st.session_state.dark_mode = True
+    if "active_tab" not in st.session_state:
+        st.session_state.active_tab = "Unggah Gambar"
+    if "accepted_count" not in st.session_state:
+        st.session_state.accepted_count = 0
+    if "rejected_count" not in st.session_state:
+        st.session_state.rejected_count = 0
+    if "total_points" not in st.session_state:
+        st.session_state.total_points = 0
+    if "seen_keys" not in st.session_state:
+        st.session_state.seen_keys = set()
+
+
+def catat_pindaian(scan_key: str, top_class: str, top_prob: float, threshold: float) -> None:
+    if scan_key in st.session_state.seen_keys:
+        return
+    st.session_state.seen_keys.add(scan_key)
+    accepted = (top_prob >= threshold) and (top_class != "Reject")
+    if accepted:
+        st.session_state.accepted_count += 1
+        st.session_state.total_points += POINTS_MAP.get(top_class, 5)
+    else:
+        st.session_state.rejected_count += 1
+
+
+def muat_metrik() -> dict[str, Any] | None:
     if not METRICS_PATH.exists():
         return None
     try:
@@ -363,8 +683,8 @@ def load_metrics() -> dict[str, Any] | None:
         return None
 
 
-def format_class_display(class_name: str) -> str:
-    group, detail = describe(class_name)
+def format_tampilan_kelas(class_name: str) -> str:
+    group, detail = jelaskan_kelas(class_name)
     if class_name.startswith("Bottle_") and detail:
         return f"{group} ({detail})"
     if class_name == "Can":
@@ -374,60 +694,108 @@ def format_class_display(class_name: str) -> str:
     return class_name
 
 
-def render_specimen_card(
+def tampilkan_dasbor_bento(val_acc: float, num_classes: int) -> None:
+    html_bento = (
+        '<div class="bento-grid">'
+        '<div class="bento-hero">'
+        '<div>'
+        '<div class="bento-kicker">Smart Reverse Vending</div>'
+        '<h2 class="bento-headline">Klasifikasi Botol<br/>&amp; Kaleng Otomatis</h2>'
+        '<p class="bento-sub">Unggah foto atau gunakan kamera untuk mengenali ukuran botol dan kaleng secara instan.</p>'
+        '</div>'
+        '<div class="glass-metrics">'
+        '<div>'
+        f'<div class="gm-val">{st.session_state.accepted_count}</div>'
+        '<div class="gm-lbl"><span class="gm-dot" style="background:#4ADE80;"></span>Diterima</div>'
+        '</div>'
+        '<div>'
+        f'<div class="gm-val">{st.session_state.rejected_count}</div>'
+        '<div class="gm-lbl"><span class="gm-dot" style="background:#FB7185;"></span>Ditolak</div>'
+        '</div>'
+        '<div>'
+        f'<div class="gm-val">{st.session_state.total_points}</div>'
+        '<div class="gm-lbl"><span class="gm-dot" style="background:#F97316;"></span>Total Poin</div>'
+        '</div>'
+        '</div>'
+        '</div>'
+        '<div class="bento-side">'
+        '<div class="bento-card">'
+        '<div class="bento-card-title">Akurasi Model</div>'
+        f'<div class="bento-big-num">{val_acc:.1%}</div>'
+        '<div class="bento-card-note">MobileNetV3-Small &middot; Validasi</div>'
+        '</div>'
+        '<div class="bento-card">'
+        '<div class="bento-card-title">Kategori Aktif</div>'
+        f'<div class="bento-big-num" style="color:var(--text);">{num_classes} Kelas</div>'
+        '<div class="bento-card-note">Kecil, Sedang, Besar, Jumbo, Kaleng, Reject</div>'
+        '</div>'
+        '</div>'
+        '</div>'
+    )
+    st.markdown(html_bento, unsafe_allow_html=True)
+
+
+def tampilkan_kartu_hasil(
     preds: list[tuple[str, float]],
     threshold: float,
     source_name: str = "Analisis Citra",
 ) -> None:
     top_class, top_prob = preds[0]
-    group, detail = describe(top_class)
+    group, detail = jelaskan_kelas(top_class)
     is_uncertain = top_prob < threshold
+    is_rejected = is_uncertain or (top_class == "Reject")
 
-    display_group = "Tidak yakin" if is_uncertain else group
     if is_uncertain:
-        detail_line = f"Kandidat terdekat: {format_class_display(top_class)} · di bawah ambang {threshold:.0%}"
-    elif detail:
-        detail_line = f"Kelas dataset: {top_class} · {detail}"
+        badge_html = '<span class="status-badge bad">&#10005; DITOLAK &middot; TIDAK YAKIN</span>'
+        display_group = "Tidak yakin"
+        detail_line = f"Kandidat terdekat: {format_tampilan_kelas(top_class)} · di bawah ambang {threshold:.0%}"
+    elif top_class == "Reject":
+        badge_html = '<span class="status-badge bad">&#10005; DITOLAK &middot; REJECT</span>'
+        display_group = "Bukan Botol / Kaleng"
+        detail_line = f"Kelas dataset: {top_class} · tidak mendapat poin"
     else:
+        pts = POINTS_MAP.get(top_class, 5)
+        badge_html = f'<span class="status-badge ok">&#10003; DITERIMA &middot; +{pts} POIN</span>'
+        display_group = group if not detail else f"{group} ({detail})"
         detail_line = f"Kelas dataset: {top_class}"
 
     bars_html = []
     for idx, (cls_name, prob) in enumerate(preds[:3]):
         pct = prob * 100.0
         fill_cls = "prob-fill" if idx == 0 else "prob-fill secondary"
-        label = html.escape(format_class_display(cls_name))
+        label = html.escape(format_tampilan_kelas(cls_name))
+        width_pct = min(max(pct, 0.0), 100.0)
         bars_html.append(
-            f"""
-            <div class="prob-item">
-              <div class="prob-head">
-                <span class="prob-name">{label}</span>
-                <span class="prob-pct">{pct:.1f}%</span>
-              </div>
-              <div class="prob-track">
-                <div class="{fill_cls}" style="width: {min(max(pct, 0.0), 100.0):.1f}%"></div>
-              </div>
-            </div>
-            """
+            f'<div class="prob-item">'
+            f'<div class="prob-head">'
+            f'<span class="prob-name">{label}</span>'
+            f'<span class="prob-pct">{pct:.1f}%</span>'
+            f'</div>'
+            f'<div class="prob-track">'
+            f'<div class="{fill_cls}" style="width: {width_pct:.1f}%"></div>'
+            f'</div>'
+            f'</div>'
         )
 
-    card_cls = "specimen-card uncertain" if is_uncertain else "specimen-card"
-    card_html = f"""
-    <div class="{card_cls}">
-      <div class="specimen-meta">{html.escape(source_name)}</div>
-      <div class="specimen-label">{html.escape(display_group)}</div>
-      <div class="specimen-detail">{html.escape(detail_line)}</div>
-      <div class="specimen-conf-row">
-        <span>Tingkat keyakinan</span>
-        <span class="specimen-conf-val">{top_prob:.1%}</span>
-      </div>
-      <div class="prob-section-title">3 Probabilitas Teratas</div>
-      {''.join(bars_html)}
-    </div>
-    """
+    card_cls = "specimen-card rejected" if is_rejected else "specimen-card"
+    card_html = (
+        f'<div class="{card_cls}">'
+        f'<div class="specimen-meta">{html.escape(source_name)}</div>'
+        f'{badge_html}'
+        f'<div class="specimen-label">{html.escape(display_group)}</div>'
+        f'<div class="specimen-detail">{html.escape(detail_line)}</div>'
+        f'<div class="specimen-conf-row">'
+        f'<span>Tingkat keyakinan</span>'
+        f'<span class="specimen-conf-val">{top_prob:.1%}</span>'
+        f'</div>'
+        f'<div class="prob-section-title">3 Probabilitas Teratas</div>'
+        f'{"".join(bars_html)}'
+        f'</div>'
+    )
     st.markdown(card_html, unsafe_allow_html=True)
 
 
-def draw_overlay(
+def gambar_overlay(
     img_bgr: np.ndarray,
     group_label: str,
     detail: str,
@@ -439,19 +807,22 @@ def draw_overlay(
     y0 = max(0, h - banner_h)
 
     overlay = img_bgr.copy()
-    bg_color = (43, 58, 31) if not uncertain else (58, 79, 107)  # BGR
+    is_bad = uncertain or (group_label == "Kosong")
+    bg_color = (45, 45, 165) if is_bad else (60, 120, 20)  # BGR
     cv2.rectangle(overlay, (12, y0 - 8), (w - 12, h - 10), bg_color, thickness=-1)
-    cv2.addWeighted(overlay, 0.82, img_bgr, 0.18, 0, img_bgr)
-    cv2.rectangle(img_bgr, (12, y0 - 8), (w - 12, h - 10), (138, 177, 163), thickness=1)
+    cv2.addWeighted(overlay, 0.84, img_bgr, 0.16, 0, img_bgr)
+    cv2.rectangle(img_bgr, (12, y0 - 8), (w - 12, h - 10), (220, 240, 230), thickness=1)
 
     if uncertain:
-        text = f"Tidak yakin ({prob * 100:.0f}%)"
+        text = f"DITOLAK - Tidak yakin ({prob * 100:.0f}%)"
+    elif group_label == "Kosong":
+        text = f"DITOLAK - Reject ({prob * 100:.0f}%)"
     elif detail and group_label == "Botol":
-        text = f"Botol {detail} | {prob * 100:.0f}%"
+        text = f"DITERIMA - Botol {detail} ({prob * 100:.0f}%)"
     else:
-        text = f"{group_label} | {prob * 100:.0f}%"
+        text = f"DITERIMA - {group_label} ({prob * 100:.0f}%)"
 
-    font_scale = max(0.55, min(1.0, w / 720.0))
+    font_scale = max(0.52, min(0.95, w / 740.0))
     text_y = h - int(banner_h * 0.34)
     cv2.putText(
         img_bgr,
@@ -459,65 +830,92 @@ def draw_overlay(
         (26, text_y),
         cv2.FONT_HERSHEY_SIMPLEX,
         font_scale,
-        (243, 240, 230),
+        (255, 255, 255),
         2,
         cv2.LINE_AA,
     )
     return img_bgr
 
 
-def main() -> None:
-    st.markdown(HEADER_HTML, unsafe_allow_html=True)
-
-    if not DEFAULT_MODEL_PATH.exists():
-        st.error(
-            "Model belum tersedia di `models/model.pt`. "
-            "Jalankan `python train.py` terlebih dahulu di terminal untuk melatih model dari folder `dataset/`."
-        )
-        st.stop()
-
-    model, class_names, meta = get_cached_model()
-    rt_state = get_realtime_state()
-    metrics = load_metrics()
+def utama() -> None:
+    inisialisasi_state_sesi()
+    st.markdown(ambil_css_tema(st.session_state.dark_mode), unsafe_allow_html=True)
 
     with st.sidebar:
-        st.header("Pengaturan Klasifikasi")
+        st.header("Pengaturan")
+        dark_toggle = st.toggle("Mode Malam", value=st.session_state.dark_mode)
+        if dark_toggle != st.session_state.dark_mode:
+            st.session_state.dark_mode = dark_toggle
+            st.rerun()
+
         threshold = st.slider(
             "Ambang keyakinan",
             min_value=0.30,
             max_value=0.95,
             value=0.55,
             step=0.05,
-            help="Prediksi dengan probabilitas di bawah nilai ini akan ditandai sebagai 'Tidak yakin'.",
+            help="Prediksi dengan probabilitas di bawah nilai ini akan ditandai sebagai DITOLAK.",
         )
+
+        st.markdown("---")
+        if not DEFAULT_MODEL_PATH.exists():
+            st.error(
+                "Model belum tersedia di `models/model.pt`. "
+                "Jalankan `python train.py` terlebih dahulu di terminal."
+            )
+            st.stop()
+
+        model, class_names, meta = ambil_model_cache()
+        rt_state = ambil_state_realtime()
         with rt_state["lock"]:
             rt_state["threshold"] = float(threshold)
 
-        st.markdown("---")
         st.subheader("Informasi Model")
         st.markdown(
-            f"""
-            <div class="sidebar-badge">
-              <div>Arsitektur: <span class="sidebar-mono">MobileNetV3-Small</span></div>
-              <div>Akurasi validasi: <span class="sidebar-mono">{meta['val_acc']:.1%}</span></div>
-              <div>Perangkat inferensi: <span class="sidebar-mono">{meta['device']}</span></div>
-            </div>
-            """,
+            f'<div class="sidebar-badge">'
+            f'<div>Arsitektur: <span class="sidebar-mono">MobileNetV3-Small</span></div>'
+            f'<div>Akurasi validasi: <span class="sidebar-mono">{meta["val_acc"]:.1%}</span></div>'
+            f'<div>Perangkat: <span class="sidebar-mono">{meta["device"]}</span></div>'
+            f'</div>',
             unsafe_allow_html=True,
         )
 
-        st.caption("Daftar kelas yang dikenali:")
-        for cls_name in class_names:
-            st.markdown(f"- `{cls_name}` → {format_class_display(cls_name)}")
+        with st.expander("Daftar kelas & poin"):
+            for cls_name in class_names:
+                pts = POINTS_MAP.get(cls_name, 0)
+                pts_txt = f"+{pts} pts" if pts > 0 else "Ditolak"
+                st.markdown(f"- `{cls_name}` → {format_tampilan_kelas(cls_name)} (`{pts_txt}`)")
 
-    tab_upload, tab_camera, tab_about = st.tabs(
-        ["Unggah Gambar", "Kamera Realtime", "Tentang Model"]
-    )
+        st.markdown("---")
+        if st.button("Reset Counter & Poin", use_container_width=True):
+            st.session_state.accepted_count = 0
+            st.session_state.rejected_count = 0
+            st.session_state.total_points = 0
+            st.session_state.seen_keys = set()
+            st.rerun()
 
-    with tab_upload:
+    st.markdown(buat_html_header(meta["val_acc"]), unsafe_allow_html=True)
+    tampilkan_dasbor_bento(meta["val_acc"], len(class_names))
+
+    metrics = muat_metrik()
+    nav_items = ["Unggah Gambar", "Kamera", "Tentang Model"]
+    nav_cols = st.columns(len(nav_items))
+    for col, label in zip(nav_cols, nav_items):
+        with col:
+            btn_type = "primary" if st.session_state.active_tab == label else "secondary"
+            st.button(
+                label,
+                key=f"nav_{label}",
+                type=btn_type,
+                use_container_width=True,
+                on_click=atur_tab_aktif,
+                args=(label,),
+            )
+
+    if st.session_state.active_tab == "Unggah Gambar":
         st.markdown(
             '<div class="field-note">Unggah satu atau beberapa gambar botol maupun kaleng '
-            '(JPG, PNG, WEBP) untuk diklasifikasikan secara langsung.</div>',
+            '(JPG, PNG, WEBP) untuk diklasifikasikan dan dihitung poinnya.</div>',
             unsafe_allow_html=True,
         )
         uploaded_files = st.file_uploader(
@@ -530,26 +928,58 @@ def main() -> None:
             st.info("Belum ada gambar yang dipilih. Seret berkas ke area di atas atau klik Browse files.")
         else:
             for idx, uploaded in enumerate(uploaded_files):
-                pil_img = Image.open(uploaded)
-                preds = predict(model, pil_img, class_names, img_size=meta["img_size"])
+                try:
+                    pil_img = Image.open(uploaded)
+                    pil_img.load()
+                except (UnidentifiedImageError, OSError):
+                    st.error(f"Gagal membaca gambar `{uploaded.name}`. Pastikan berkas tidak rusak.")
+                    continue
+                preds = prediksi(model, pil_img, class_names, img_size=meta["img_size"])
+                top_cls, top_prob = preds[0]
+                scan_key = f"upload:{uploaded.name}:{uploaded.size}"
+                catat_pindaian(scan_key, top_cls, top_prob, threshold)
+
                 col_img, col_res = st.columns([1.05, 1.0], gap="large")
                 with col_img:
                     st.image(pil_img, caption=uploaded.name, use_container_width=True)
                 with col_res:
-                    render_specimen_card(preds, threshold, source_name=f"Berkas #{idx + 1} · {uploaded.name}")
+                    tampilkan_kartu_hasil(preds, threshold, source_name=f"Berkas #{idx + 1} · {uploaded.name}")
                 if idx < len(uploaded_files) - 1:
                     st.markdown("---")
 
-    with tab_camera:
-        if WEBRTC_AVAILABLE:
+    elif st.session_state.active_tab == "Kamera":
+        mode_options = ["Ambil Foto", "Realtime (WebRTC)"] if WEBRTC_AVAILABLE else ["Ambil Foto"]
+        cam_mode = st.radio("Mode kamera", mode_options, horizontal=True)
+
+        if cam_mode == "Ambil Foto":
             st.markdown(
-                '<div class="field-note">Arahkan kamera perangkat ke objek botol atau kaleng. '
-                'Model memproses setiap 3 frame untuk menjaga kelancaran tampilan. '
-                'Pastikan izin kamera di browser aktif (berjalan pada localhost atau HTTPS).</div>',
+                '<div class="field-note">Arahkan kamera ke botol atau kaleng lalu tekan tombol ambil foto.</div>',
+                unsafe_allow_html=True,
+            )
+            snap = st.camera_input("Ambil gambar dari kamera perangkat")
+            if snap is not None:
+                try:
+                    snap_img = Image.open(snap)
+                    snap_img.load()
+                except (UnidentifiedImageError, OSError):
+                    st.error("Gagal membaca tangkapan kamera. Silakan coba ambil foto ulang.")
+                else:
+                    preds = prediksi(model, snap_img, class_names, img_size=meta["img_size"])
+                    top_cls, top_prob = preds[0]
+                    catat_pindaian(f"snap:{snap.size}:{top_cls}", top_cls, top_prob, threshold)
+                    c1, c2 = st.columns([1.0, 1.0], gap="large")
+                    with c1:
+                        st.image(snap_img, caption="Tangkapan kamera", use_container_width=True)
+                    with c2:
+                        tampilkan_kartu_hasil(preds, threshold, source_name="Snapshot Kamera")
+        else:
+            st.markdown(
+                '<div class="field-note">Model memproses setiap 3 frame untuk menjaga kelancaran video. '
+                'Pastikan izin kamera di browser aktif (localhost atau HTTPS).</div>',
                 unsafe_allow_html=True,
             )
 
-            def video_frame_callback(frame: "av.VideoFrame") -> "av.VideoFrame":
+            def proses_frame_video(frame: "av.VideoFrame") -> "av.VideoFrame":
                 img_bgr = frame.to_ndarray(format="bgr24")
                 with rt_state["lock"]:
                     rt_state["frame_count"] += 1
@@ -562,9 +992,9 @@ def main() -> None:
                 if should_infer:
                     rgb_arr = cv2.cvtColor(img_bgr, cv2.COLOR_BGR2RGB)
                     pil_frame = Image.fromarray(rgb_arr)
-                    preds = predict(model, pil_frame, class_names, img_size=meta["img_size"])
+                    preds = prediksi(model, pil_frame, class_names, img_size=meta["img_size"])
                     top_cls, top_prob = preds[0]
-                    grp, dtl = describe(top_cls)
+                    grp, dtl = jelaskan_kelas(top_cls)
                     with rt_state["lock"]:
                         rt_state["last_group"] = grp
                         rt_state["last_detail"] = dtl
@@ -572,79 +1002,63 @@ def main() -> None:
                     group_label, detail, prob = grp, dtl, top_prob
 
                 uncertain = prob < cur_threshold
-                annotated = draw_overlay(img_bgr, group_label, detail, prob, uncertain)
+                annotated = gambar_overlay(img_bgr, group_label, detail, prob, uncertain)
                 return av.VideoFrame.from_ndarray(annotated, format="bgr24")
 
             webrtc_streamer(
                 key="rimba",
                 mode=WebRtcMode.SENDRECV,
-                video_frame_callback=video_frame_callback,
+                video_frame_callback=proses_frame_video,
                 media_stream_constraints={"video": True, "audio": False},
                 rtc_configuration={"iceServers": [{"urls": ["stun:stun.l.google.com:19302"]}]},
                 async_processing=True,
             )
 
-            with st.expander("Kamera tidak jalan? Ambil foto"):
-                snap = st.camera_input("Ambil gambar dari kamera perangkat")
-                if snap is not None:
-                    snap_img = Image.open(snap)
-                    preds = predict(model, snap_img, class_names, img_size=meta["img_size"])
-                    c1, c2 = st.columns([1.0, 1.0], gap="large")
-                    with c1:
-                        st.image(snap_img, caption="Tangkapan kamera", use_container_width=True)
-                    with c2:
-                        render_specimen_card(preds, threshold, source_name="Snapshot Kamera")
-        else:
-            st.warning(
-                "Paket streamlit-webrtc belum terpasang — mode realtime nonaktif, gunakan ambil foto di bawah."
-            )
-            snap = st.camera_input("Ambil gambar dari kamera perangkat")
-            if snap is not None:
-                snap_img = Image.open(snap)
-                preds = predict(model, snap_img, class_names, img_size=meta["img_size"])
-                c1, c2 = st.columns([1.0, 1.0], gap="large")
-                with c1:
-                    st.image(snap_img, caption="Tangkapan kamera", use_container_width=True)
-                with c2:
-                    render_specimen_card(preds, threshold, source_name="Snapshot Kamera")
-
-    with tab_about:
-        st.markdown(
-            '<div class="field-note"><strong>Catatan Lapangan:</strong> Foto pada dataset pelatihan '
-            'diambil di dalam kotak latar putih dengan objek menghadap menyamping atau tegak. '
-            'Hasil terbaik diperoleh jika objek diletakkan di tengah bingkai dengan latar polos terang.</div>',
-            unsafe_allow_html=True,
-        )
-
+    elif st.session_state.active_tab == "Tentang Model":
         if metrics is None:
             st.warning("Berkas `models/metrics.json` tidak ditemukan. Jalankan `python train.py` untuk menghasilkan ringkasan evaluasi.")
             return
 
-        m_col1, m_col2, m_col3 = st.columns(3)
-        m_col1.metric("Akurasi Validasi Terbaik", f"{metrics['val_acc']:.1%}")
-        m_col2.metric("Data Latih / Validasi", f"{metrics['train_size']} / {metrics['val_size']}")
-        m_col3.metric("Jumlah Epoch", f"{metrics['epochs']}")
+        macro_f1 = metrics.get("classification_report", {}).get("macro avg", {}).get("f1-score", 0.0)
+        m_col1, m_col2, m_col3, m_col4 = st.columns(4)
+        m_col1.metric("Akurasi Validasi", f"{metrics['val_acc']:.1%}")
+        m_col2.metric("Macro F1-Score", f"{macro_f1:.1%}")
+        m_col3.metric("Data Latih / Validasi", f"{metrics['train_size']} / {metrics['val_size']}")
+        m_col4.metric("Epoch & Resolusi", f"{metrics['epochs']} ep · {metrics['img_size']}px")
 
-        st.subheader("Distribusi Dataset per Kelas")
-        counts: dict[str, int] = metrics["class_counts"]
-        max_count = max(counts.values()) if counts else 1
-        dist_rows = []
-        for cls_name, cnt in counts.items():
-            width_pct = (cnt / max_count) * 100.0
-            dist_rows.append(
-                f"""
-                <div class="prob-item">
-                  <div class="prob-head">
-                    <span class="prob-name">{html.escape(cls_name)} ({html.escape(format_class_display(cls_name))})</span>
-                    <span class="prob-pct">{cnt} gambar</span>
-                  </div>
-                  <div class="prob-track">
-                    <div class="prob-fill" style="width: {width_pct:.1f}%"></div>
-                  </div>
-                </div>
-                """
-            )
-        st.markdown("".join(dist_rows), unsafe_allow_html=True)
+        st.markdown("---")
+        c_left, c_right = st.columns(2, gap="large")
+
+        with c_left:
+            st.subheader("Distribusi Dataset per Kelas")
+            counts: dict[str, int] = metrics["class_counts"]
+            dist_df = pd.DataFrame(
+                {
+                    "Kelas": [format_tampilan_kelas(k) for k in counts.keys()],
+                    "Jumlah Gambar": list(counts.values()),
+                }
+            ).set_index("Kelas")
+            st.bar_chart(dist_df, color="#10B981")
+
+        with c_right:
+            st.subheader("Performa per Kelas (Precision, Recall, F1)")
+            report_data = metrics.get("classification_report", {})
+            perf_rows = []
+            for cls_name in metrics["class_names"]:
+                cls_rep = report_data.get(cls_name, {})
+                perf_rows.append(
+                    {
+                        "Kelas": format_tampilan_kelas(cls_name),
+                        "Precision": round(cls_rep.get("precision", 0.0) * 100, 1),
+                        "Recall": round(cls_rep.get("recall", 0.0) * 100, 1),
+                        "F1-Score": round(cls_rep.get("f1-score", 0.0) * 100, 1),
+                    }
+                )
+            perf_df = pd.DataFrame(perf_rows).set_index("Kelas")
+            st.bar_chart(perf_df)
+
+        st.subheader("Tabel Evaluasi per Kelas")
+        st.dataframe(perf_df, use_container_width=True)
 
         st.subheader("Confusion Matrix (Data Validasi)")
         cm_df = pd.DataFrame(
@@ -654,6 +1068,14 @@ def main() -> None:
         )
         st.dataframe(cm_df, use_container_width=True)
 
+        with st.expander("Detail Arsitektur & Konfigurasi Pelatihan"):
+            st.markdown(
+                "- **Arsitektur:** `MobileNetV3-Small` (Pretrained ImageNet1K)\n"
+                "- **Optimizer & Scheduler:** `AdamW` (`lr=1e-3`, `weight_decay=1e-4`) + `CosineAnnealingLR`\n"
+                "- **Penyeimbang Kelas:** `WeightedRandomSampler` + `CrossEntropyLoss(label_smoothing=0.05)`\n"
+                "- **Augmentasi Latih:** `RandomRotation(180°)`, `HorizontalFlip(0.5)`, `VerticalFlip(0.5)`, `ColorJitter`, `RandomResizedCrop`"
+            )
+
 
 if __name__ == "__main__":
-    main()
+    utama()
