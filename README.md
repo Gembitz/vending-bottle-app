@@ -1,29 +1,33 @@
-# Rimba Vision — Pengenal Botol & Kaleng
+# Rimba RVM — Pemilah Botol & Kaleng
 
-Aplikasi web berbasis **Streamlit** dan **PyTorch (MobileNetV3-Small)** untuk mengenali botol (berbagai ukuran) dan kaleng dari gambar yang diunggah maupun kamera perangkat secara waktu nyata.
+Aplikasi web berbasis **Streamlit** dan **PyTorch (MobileNetV3-Small)** untuk mengenali botol dan kaleng dari kamera (manual atau tangkap otomatis saat terdeteksi) serta unggahan gambar, dirancang siap dikembangkan untuk **Reverse Vending Machine (RVM)** saat magang.
 
-## Instalasi
+## Struktur Proyek
+
+- `core.py` — Arsitektur model `MobileNetV3-Small` serta inferensi gambar unggahan (`predict`) dan frame OpenCV (`predict_bgr`).
+- `camera_engine.py` — Detektor tangkap otomatis (`AutoCaptureDetector`) dengan konfirmasi beruntun dan jeda (*cooldown*), serta overlay status (`draw_rvm_overlay`).
+- `rvm_logic.py` — Aturan pemilahan (`evaluate_item`), perhitungan poin (`RVMConfig`), status kompartemen (`BinState`), serta `HardwareBridge` sebagai titik sambungan ke Arduino/ESP32/Raspberry Pi.
+- `styles.py` — Tema hijau hutan responsif dan komponen panel keputusan.
+- `app.py` — Antarmuka utama dengan 3 mode: **Ambil Gambar** (Manual & Otomatis), **Unggah Gambar**, dan **Riwayat & Model**.
+- `train.py` — Skrip pelatihan model dari folder `dataset/` ke `models/model.pt` dan `models/metrics.json`.
+- `.agents/skills/` — Skill proyek (`rvm-hardware-integration`, `rvm-model-training`, `streamlit-rvm-ui`).
+
+## Instalasi & Menjalankan
 
 ```bash
 pip install -r requirements.txt
-```
-
-> **Catatan:** Pada lingkungan normal, jalankan `pip install -r requirements.txt` seperti biasa. Folder `.pydeps/` pada mesin pengembangan lokal hanya digunakan sebagai workaround karena ruang disk drive `C:` penuh.
-
-## Melatih Model
-
-Pastikan folder `dataset/` tersedia di direktori proyek, lalu jalankan:
-
-```bash
-python train.py
-```
-
-Proses ini akan menyimpan bobot terbaik ke `models/model.pt` dan ringkasan evaluasi ke `models/metrics.json`.
-
-## Menjalankan Aplikasi Web
-
-```bash
 streamlit run app.py
 ```
 
-> **Catatan Kamera Realtime:** Fitur WebRTC pada tab **Kamera Realtime** membutuhkan konteks aman (`http://localhost` atau `https://`) serta izin akses kamera pada browser. Jika jaringan/browser membatasi WebRTC, gunakan opsi **Kamera tidak jalan? Ambil foto** di tab yang sama.
+## Pengujian & Pelatihan Ulang
+
+```bash
+python -m unittest discover -s tests -v
+python -u train.py
+```
+
+## Integrasi Hardware saat Magang
+
+1. Buka `rvm_logic.py` dan isi `HardwareBridge.send_command()` sesuai kontroler fisik (`pyserial` untuk Arduino/ESP32, GPIO untuk Raspberry Pi, atau HTTP/MQTT).
+2. Sesuaikan perintah aktuator (`GATE_PLASTIC`, `GATE_METAL`, `GATE_REJECT`) dan aturan poin pada `RVMConfig`.
+3. Mode **Otomatis (Saat Terdeteksi)** menggunakan `cv2.VideoCapture` sehingga langsung siap dipakai dengan kamera USB di dalam boks fisik RVM.

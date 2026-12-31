@@ -8,6 +8,8 @@ os.environ.setdefault("TORCH_COMPILE_DISABLE", "1")
 os.environ.setdefault("TORCHDYNAMO_DISABLE", "1")
 os.environ.setdefault("OMP_NUM_THREADS", "2")
 
+import cv2
+import numpy as np
 import torch
 import torch.nn as nn
 from PIL import Image
@@ -18,9 +20,12 @@ IMAGENET_MEAN = (0.485, 0.456, 0.406)
 IMAGENET_STD = (0.229, 0.224, 0.225)
 DEFAULT_MODEL_PATH = Path("models/model.pt")
 
+_MEAN_ARR = np.array(IMAGENET_MEAN, dtype=np.float32).reshape(1, 1, 3)
+_STD_ARR = np.array(IMAGENET_STD, dtype=np.float32).reshape(1, 1, 3)
+
 
 def get_eval_transform(img_size: int = IMG_SIZE) -> transforms.Compose:
-    """Return deterministic evaluation transform preserving the full 4:3 frame."""
+    """Return deterministic evaluation transform preserving the full frame."""
     return transforms.Compose(
         [
             transforms.Resize((img_size, img_size)),
@@ -69,6 +74,22 @@ def load_model(
     return model, class_names, meta
 
 
+def _predict_tensor(
+    model: nn.Module,
+    tensor: torch.Tensor,
+    class_names: list[str],
+) -> list[tuple[str, float]]:
+    """Run forward pass on a normalized (1, C, H, W) tensor and sort results."""
+    device = next(model.parameters()).device
+    tensor = tensor.to(device)
+    with torch.inference_mode():
+        logits = model(tensor)
+        probs = torch.softmax(logits, dim=1).squeeze(0).cpu().tolist()
+
+    ranked = sorted(zip(class_names, probs), key=lambda item: item[1], reverse=True)
+    return [(name, float(prob)) for name, prob in ranked]
+
+
 def predict(
     model: nn.Module,
     pil_img: Image.Image,
@@ -78,15 +99,22 @@ def predict(
     """Run inference on a PIL image and return sorted (class_name, probability) pairs."""
     rgb_img = pil_img.convert("RGB")
     tensor = get_eval_transform(img_size)(rgb_img).unsqueeze(0)
-    device = next(model.parameters()).device
-    tensor = tensor.to(device)
+    return _predict_tensor(model, tensor, class_names)
 
-    with torch.inference_mode():
-        logits = model(tensor)
-        probs = torch.softmax(logits, dim=1).squeeze(0).cpu().tolist()
 
-    ranked = sorted(zip(class_names, probs), key=lambda item: item[1], reverse=True)
-    return [(name, float(prob)) for name, prob in ranked]
+def predict_bgr(
+    model: nn.Module,
+    bgr_img: np.ndarray,
+    class_names: list[str],
+    img_size: int = IMG_SIZE,
+) -> list[tuple[str, float]]:
+    """Fast inference directly from an OpenCV BGR array without PIL roundtrip."""
+    resized = cv2.resize(bgr_img, (img_size, img_size), interpolation=cv2.INTER_AREA)
+    rgb = cv2.cvtColor(resized, cv2.COLOR_BGR2RGB).astype(np.float32) / 255.0
+    normalized = (rgb - _MEAN_ARR) / _STD_ARR
+    chw = np.transpose(normalized, (2, 0, 1))
+    tensor = torch.from_numpy(np.ascontiguousarray(chw)).unsqueeze(0)
+    return _predict_tensor(model, tensor, class_names)
 
 
 def describe(class_name: str) -> tuple[str, str]:
@@ -99,4 +127,3 @@ def describe(class_name: str) -> tuple[str, str]:
         volume = class_name.split("_", 1)[1].replace("cl", " cl")
         return "Botol", volume
     return class_name, ""
-
