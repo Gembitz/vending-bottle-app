@@ -6,7 +6,6 @@ import os
 from collections import Counter
 from pathlib import Path
 
-os.environ.setdefault("TORCH_HOME", str(Path(__file__).resolve().parent / ".cache" / "torch"))
 os.environ.setdefault("TORCH_COMPILE_DISABLE", "1")
 os.environ.setdefault("TORCHDYNAMO_DISABLE", "1")
 os.environ.setdefault("OMP_NUM_THREADS", "2")
@@ -19,10 +18,11 @@ from sklearn.model_selection import train_test_split
 from torch.utils.data import DataLoader, Dataset, WeightedRandomSampler
 from torchvision import datasets, transforms
 
-from core import IMAGENET_MEAN, IMAGENET_STD, IMG_SIZE, build_model
+from core import IMAGENET_MEAN, IMAGENET_STD, IMG_SIZE, bangun_model
 
-DATASET_DIR = Path("dataset")
-MODEL_DIR = Path("models")
+BASE_DIR = Path(__file__).resolve().parent
+DATASET_DIR = BASE_DIR / "dataset"
+MODEL_DIR = BASE_DIR / "models"
 MODEL_PATH = MODEL_DIR / "model.pt"
 METRICS_PATH = MODEL_DIR / "metrics.json"
 
@@ -49,14 +49,14 @@ class SubsetWithTransform(Dataset):
         return self.transform(image), target
 
 
-def build_transforms(img_size: int = IMG_SIZE):
+def buat_transformasi(img_size: int = IMG_SIZE):
     """Return train and validation transform pipelines."""
     train_tf = transforms.Compose(
         [
             transforms.Resize((img_size, img_size)),
-            transforms.RandomRotation(degrees=25),
+            transforms.RandomRotation(degrees=180),
             transforms.RandomHorizontalFlip(p=0.5),
-            transforms.RandomVerticalFlip(p=0.2),
+            transforms.RandomVerticalFlip(p=0.5),
             transforms.ColorJitter(brightness=0.3, contrast=0.3, saturation=0.3, hue=0.05),
             transforms.RandomResizedCrop(img_size, scale=(0.75, 1.0)),
             transforms.ToTensor(),
@@ -73,7 +73,7 @@ def build_transforms(img_size: int = IMG_SIZE):
     return train_tf, val_tf
 
 
-def evaluate(
+def evaluasi(
     model: nn.Module,
     loader: DataLoader,
     device: torch.device,
@@ -96,7 +96,7 @@ def evaluate(
     return acc, y_true, y_pred
 
 
-def main() -> None:
+def utama() -> None:
     torch.manual_seed(42)
     np.random.seed(42)
 
@@ -118,7 +118,7 @@ def main() -> None:
     train_samples = [base_dataset.samples[i] for i in train_idx]
     val_samples = [base_dataset.samples[i] for i in val_idx]
 
-    train_tf, val_tf = build_transforms(IMG_SIZE)
+    train_tf, val_tf = buat_transformasi(IMG_SIZE)
     train_ds = SubsetWithTransform(train_samples, base_dataset.loader, train_tf)
     val_ds = SubsetWithTransform(val_samples, base_dataset.loader, val_tf)
 
@@ -138,7 +138,7 @@ def main() -> None:
     print(f"Using device: {device} | Classes ({len(class_names)}): {class_names}")
     print(f"Train samples: {len(train_ds)} | Val samples: {len(val_ds)}")
 
-    model = build_model(num_classes=len(class_names), pretrained=True).to(device)
+    model = bangun_model(num_classes=len(class_names), pretrained=True).to(device)
     criterion = nn.CrossEntropyLoss(label_smoothing=0.05)
     epochs = 15
     optimizer = torch.optim.AdamW(model.parameters(), lr=1e-3, weight_decay=1e-4)
@@ -166,7 +166,7 @@ def main() -> None:
 
         scheduler.step()
         train_loss = running_loss / max(len(train_ds), 1)
-        val_acc, y_true, y_pred = evaluate(model, val_loader, device)
+        val_acc, y_true, y_pred = evaluasi(model, val_loader, device)
 
         marker = ""
         if val_acc > best_acc:
@@ -226,4 +226,4 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    main()
+    utama()

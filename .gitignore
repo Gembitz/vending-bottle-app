@@ -3,3 +3,6 @@
 .tmp/
 __pycache__/
 
+
+.venv/
+.pipcache/
