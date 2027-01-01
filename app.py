@@ -1,13 +1,12 @@
-"""Rimba Vision — Aplikasi Web Streamlit untuk Pengenalan Botol & Kaleng."""
+"""Rimba RVM — Konsol Web Reverse Vending Machine berbasis Streamlit."""
 
-import html
+import io
 import json
 import threading
 from pathlib import Path
 from typing import Any
 
 import cv2
-import numpy as np
 import pandas as pd
 import streamlit as st
 from PIL import Image, UnidentifiedImageError
@@ -38,9 +37,9 @@ POINTS_MAP: dict[str, int] = {
 }
 
 st.set_page_config(
-    page_title="Rimba Vision — Pengenal Botol & Kaleng",
+    page_title="Rimba RVM — Pemilah Botol & Kaleng",
     layout="wide",
-    initial_sidebar_state="expanded",
+    initial_sidebar_state="collapsed",
 )
 
 
@@ -841,6 +840,8 @@ def utama() -> None:
     inisialisasi_state_sesi()
     st.markdown(ambil_css_tema(st.session_state.dark_mode), unsafe_allow_html=True)
 
+def render_sidebar(meta: dict[str, Any]) -> RVMConfig:
+    """Bangun pengaturan ringkas RVM di sidebar."""
     with st.sidebar:
         st.header("Pengaturan")
         dark_toggle = st.toggle("Mode Malam", value=st.session_state.dark_mode)
@@ -918,10 +919,15 @@ def utama() -> None:
             '(JPG, PNG, WEBP) untuk diklasifikasikan dan dihitung poinnya.</div>',
             unsafe_allow_html=True,
         )
-        uploaded_files = st.file_uploader(
-            "Pilih berkas gambar",
-            type=["jpg", "jpeg", "png", "webp"],
-            accept_multiple_files=True,
+    with c_ctrl3:
+        cooldown_sec = st.slider(
+            "Jeda antar tangkapan (detik)",
+            min_value=1.0,
+            max_value=8.0,
+            value=3.0,
+            step=0.5,
+            disabled=stop_after_one,
+            key="auto_cooldown",
         )
 
         if not uploaded_files:
@@ -1060,13 +1066,38 @@ def utama() -> None:
         st.subheader("Tabel Evaluasi per Kelas")
         st.dataframe(perf_df, use_container_width=True)
 
-        st.subheader("Confusion Matrix (Data Validasi)")
-        cm_df = pd.DataFrame(
-            metrics["confusion_matrix"],
-            index=metrics["class_names"],
-            columns=metrics["class_names"],
-        )
-        st.dataframe(cm_df, use_container_width=True)
+
+def main() -> None:
+    inject_styles()
+
+    if not DEFAULT_MODEL_PATH.exists():
+        st.error("Model belum ditemukan di `models/model.pt`. Jalankan `python train.py` terlebih dahulu.")
+        st.stop()
+
+    model, class_names, meta = get_cached_model()
+    bin_state = get_bin_state()
+    metrics = load_metrics()
+    config = render_sidebar(meta)
+    bridge = HardwareBridge()
+
+    render_header(bin_state)
+
+    selected_view = st.segmented_control(
+        "Mode",
+        options=["Ambil Gambar", "Unggah Gambar", "Riwayat & Model"],
+        default="Ambil Gambar",
+        key="nav_view",
+        label_visibility="collapsed",
+        width="stretch",
+    )
+    active_view = selected_view or "Ambil Gambar"
+
+    if active_view == "Ambil Gambar":
+        render_camera_capture_view(model, class_names, meta, config, bin_state, bridge)
+    elif active_view == "Unggah Gambar":
+        render_upload_view(model, class_names, meta, config, bin_state, bridge)
+    else:
+        render_history_and_model_view(config, bin_state, metrics)
 
         with st.expander("Detail Arsitektur & Konfigurasi Pelatihan"):
             st.markdown(

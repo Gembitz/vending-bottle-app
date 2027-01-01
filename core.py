@@ -8,6 +8,8 @@ os.environ.setdefault("TORCH_COMPILE_DISABLE", "1")
 os.environ.setdefault("TORCHDYNAMO_DISABLE", "1")
 os.environ.setdefault("OMP_NUM_THREADS", "2")
 
+import cv2
+import numpy as np
 import torch
 import torch.nn as nn
 from PIL import Image
@@ -18,6 +20,9 @@ IMG_SIZE = 224
 IMAGENET_MEAN = (0.485, 0.456, 0.406)
 IMAGENET_STD = (0.229, 0.224, 0.225)
 DEFAULT_MODEL_PATH = BASE_DIR / "models" / "model.pt"
+
+_MEAN_ARR = np.array(IMAGENET_MEAN, dtype=np.float32).reshape(1, 1, 3)
+_STD_ARR = np.array(IMAGENET_STD, dtype=np.float32).reshape(1, 1, 3)
 
 
 def ambil_transformasi_evaluasi(img_size: int = IMG_SIZE) -> transforms.Compose:
@@ -72,16 +77,14 @@ def muat_model(
 
 def prediksi(
     model: nn.Module,
-    pil_img: Image.Image,
+    tensor: torch.Tensor,
     class_names: list[str],
-    img_size: int = IMG_SIZE,
 ) -> list[tuple[str, float]]:
     """Run inference on a PIL image and return sorted (class_name, probability) pairs."""
     rgb_img = pil_img.convert("RGB")
     tensor = ambil_transformasi_evaluasi(img_size)(rgb_img).unsqueeze(0)
     device = next(model.parameters()).device
     tensor = tensor.to(device)
-
     with torch.inference_mode():
         logits = model(tensor)
         probs = torch.softmax(logits, dim=1).squeeze(0).cpu().tolist()
@@ -100,4 +103,3 @@ def jelaskan_kelas(class_name: str) -> tuple[str, str]:
         volume = class_name.split("_", 1)[1].replace("cl", " cl")
         return "Botol", volume
     return class_name, ""
-
